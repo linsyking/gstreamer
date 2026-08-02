@@ -84,3 +84,4 @@ subprojects/moltenvk/*/
 
 # Cache files (from emacs)
 *~
+testgst/seek_play

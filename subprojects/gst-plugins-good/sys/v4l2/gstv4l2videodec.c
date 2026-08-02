@@ -68,6 +68,7 @@ G_DEFINE_ABSTRACT_TYPE (GstV4l2VideoDec, gst_v4l2_video_dec,
     GST_TYPE_VIDEO_DECODER);
 
 static GstFlowReturn gst_v4l2_video_dec_finish (GstVideoDecoder * decoder);
+static GstCaps * gst_v4l2_video_dec_normalize_h264_accept_caps (GstCaps * caps);
 
 static void
 gst_v4l2_video_dec_set_property (GObject * object,
@@ -318,8 +319,21 @@ gst_v4l2_video_dec_set_format (GstVideoDecoder * decoder,
   }
 
   /* No V4L2_FMT_FLAG_DYN_RESOLUTION or no fmtdesc set yet */
-  if (!dyn_resolution)
-    ret = gst_v4l2_object_set_format (self->v4l2output, state->caps, &error);
+  if (!dyn_resolution) {
+    GstCaps *set_format_caps =
+        gst_v4l2_video_dec_normalize_h264_accept_caps (state->caps);
+
+    if (!gst_caps_is_empty (set_format_caps) && !gst_caps_is_any (set_format_caps)) {
+      GstStructure *s = gst_caps_get_structure (set_format_caps, 0);
+
+      if (gst_structure_has_name (s, "video/x-h264"))
+        gst_structure_remove_field (s, "interlace-mode");
+    }
+
+    ret = gst_v4l2_object_set_format (self->v4l2output, set_format_caps,
+        &error);
+    gst_caps_unref (set_format_caps);
+  }
 
   if (!ret) {
     gst_v4l2_error (self, &error);
@@ -359,8 +373,6 @@ gst_v4l2_video_dec_flush (GstVideoDecoder * decoder)
   gst_v4l2_object_unlock_stop (self->v4l2output);
   gst_v4l2_object_unlock_stop (self->v4l2capture);
 
-  gst_v4l2_buffer_pool_flush (self->v4l2output);
-
   /* gst_v4l2_buffer_pool_flush() calls streamon the capture pool and must be
    * called after gst_v4l2_object_unlock_stop() stopped flushing the buffer
    * pool. If the resolution has changed before we stopped the driver we must
@@ -369,6 +381,8 @@ gst_v4l2_video_dec_flush (GstVideoDecoder * decoder)
   if (gst_v4l2_buffer_pool_flush (self->v4l2capture) ==
       GST_V4L2_FLOW_RESOLUTION_CHANGE || self->draining)
     gst_v4l2_object_stop (self->v4l2capture);
+
+  gst_v4l2_buffer_pool_flush (self->v4l2output);
 
   return TRUE;
 }
@@ -1227,6 +1241,71 @@ gst_v4l2_video_dec_sink_getcaps (GstVideoDecoder * decoder, GstCaps * filter)
   return result;
 }
 
+static GstCaps *
+gst_v4l2_video_dec_normalize_h264_accept_caps (GstCaps * caps)
+{
+  GstCaps *normalized;
+  guint i;
+
+  if (gst_caps_is_empty (caps) || gst_caps_is_any (caps))
+    return gst_caps_ref (caps);
+
+  normalized = gst_caps_copy (caps);
+
+  for (i = 0; i < gst_caps_get_size (normalized); i++) {
+    GstStructure *s = gst_caps_get_structure (normalized, i);
+
+    if (!gst_structure_has_name (s, "video/x-h264"))
+      continue;
+
+    gst_structure_remove_fields (s,
+        "pixel-aspect-ratio",
+        "framerate",
+        "colorimetry",
+        "coded-picture-structure",
+        "chroma-format",
+        "bit-depth-luma",
+        "bit-depth-chroma",
+        "lcevc",
+        NULL);
+  }
+
+  return normalized;
+}
+
+static gboolean
+gst_v4l2_video_dec_sink_query (GstVideoDecoder * decoder, GstQuery * query)
+{
+  GstV4l2VideoDec *self = GST_V4L2_VIDEO_DEC (decoder);
+
+  switch (GST_QUERY_TYPE (query)) {
+    case GST_QUERY_ACCEPT_CAPS:{
+      GstCaps *caps, *normalized_caps, *allowed_caps;
+      gboolean accept;
+
+      gst_query_parse_accept_caps (query, &caps);
+      normalized_caps = gst_v4l2_video_dec_normalize_h264_accept_caps (caps);
+      allowed_caps = self->probed_sinkcaps ?
+          gst_caps_ref (self->probed_sinkcaps) :
+          gst_v4l2_video_dec_sink_getcaps (decoder, NULL);
+      accept = gst_caps_can_intersect (normalized_caps, allowed_caps);
+
+      GST_DEBUG_OBJECT (self, "accept caps %" GST_PTR_FORMAT
+          " normalized to %" GST_PTR_FORMAT " against %" GST_PTR_FORMAT
+          ": %d", caps, normalized_caps, allowed_caps, accept);
+
+      gst_query_set_accept_caps_result (query, accept);
+      gst_caps_unref (allowed_caps);
+      gst_caps_unref (normalized_caps);
+      return TRUE;
+    }
+    default:
+      break;
+  }
+
+  return GST_VIDEO_DECODER_CLASS (parent_class)->sink_query (decoder, query);
+}
+
 static gboolean
 gst_v4l2_video_dec_sink_event (GstVideoDecoder * decoder, GstEvent * event)
 {
@@ -1367,6 +1446,8 @@ gst_v4l2_video_dec_class_init (GstV4l2VideoDecClass * klass)
       GST_DEBUG_FUNCPTR (gst_v4l2_video_dec_handle_frame);
   video_decoder_class->getcaps =
       GST_DEBUG_FUNCPTR (gst_v4l2_video_dec_sink_getcaps);
+  video_decoder_class->sink_query =
+      GST_DEBUG_FUNCPTR (gst_v4l2_video_dec_sink_query);
   video_decoder_class->src_query =
       GST_DEBUG_FUNCPTR (gst_v4l2_video_dec_src_query);
   video_decoder_class->sink_event =
@@ -1544,6 +1625,26 @@ gst_v4l2_video_dec_register (GstPlugin * plugin, const gchar * basename,
       if (gst_v4l2_codec_probe_profiles (cdata->codec, video_fd, &value)) {
         gst_caps_set_value (cdata->sink_caps, "profile", &value);
         g_value_unset (&value);
+      }
+
+      if (cdata->codec == gst_v4l2_h264_get_codec ()) {
+        GValue interlace_modes = G_VALUE_INIT;
+        GValue mode = G_VALUE_INIT;
+
+        g_value_init (&interlace_modes, GST_TYPE_LIST);
+        g_value_init (&mode, G_TYPE_STRING);
+
+        g_value_set_string (&mode, "progressive");
+        gst_value_list_append_value (&interlace_modes, &mode);
+        g_value_set_string (&mode, "interleaved");
+        gst_value_list_append_value (&interlace_modes, &mode);
+        g_value_set_string (&mode, "mixed");
+        gst_value_list_append_value (&interlace_modes, &mode);
+
+        gst_caps_set_value (cdata->sink_caps, "interlace-mode",
+            &interlace_modes);
+        g_value_unset (&interlace_modes);
+        g_value_unset (&mode);
       }
     }
 

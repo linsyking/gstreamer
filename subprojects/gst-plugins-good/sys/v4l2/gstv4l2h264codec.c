@@ -43,7 +43,8 @@ v4l2_profile_from_string (const gchar * profile)
     v4l2_profile = V4L2_MPEG_VIDEO_H264_PROFILE_MAIN;
   } else if (g_str_equal (profile, "extended")) {
     v4l2_profile = V4L2_MPEG_VIDEO_H264_PROFILE_EXTENDED;
-  } else if (g_str_equal (profile, "high")) {
+  } else if (g_str_equal (profile, "high") ||
+      g_str_equal (profile, "progressive-high")) {
     v4l2_profile = V4L2_MPEG_VIDEO_H264_PROFILE_HIGH;
   } else if (g_str_equal (profile, "high-10")) {
     v4l2_profile = V4L2_MPEG_VIDEO_H264_PROFILE_HIGH_10;

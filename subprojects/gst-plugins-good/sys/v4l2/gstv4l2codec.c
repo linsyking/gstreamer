@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include "gstv4l2codec.h"
+#include "ext/v4l2-controls.h"
 #include "ext/videodev2.h"
 
 #include <gst/gst.h>
@@ -64,6 +65,14 @@ gst_v4l2_codec_probe_profiles (const GstV4l2Codec * codec, gint video_fd,
           g_value_set_string (&value,
               codec->profile_to_string (query_menu.index));
           gst_value_list_append_and_take_value (profiles, &value);
+
+          if (codec->profile_cid == V4L2_CID_MPEG_VIDEO_H264_PROFILE &&
+              query_menu.index == V4L2_MPEG_VIDEO_H264_PROFILE_HIGH) {
+            g_value_init (&value, G_TYPE_STRING);
+            g_value_set_string (&value, "progressive-high");
+            gst_value_list_append_and_take_value (profiles, &value);
+          }
+
           ret = TRUE;
         }
       }

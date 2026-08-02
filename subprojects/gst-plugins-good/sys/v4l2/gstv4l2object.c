@@ -3051,6 +3051,24 @@ gst_v4l2_object_update_and_append (GstV4l2Object * v4l2object,
           formats[i].flags & GST_V4L2_CODEC &&
           !(formats[i].flags & GST_V4L2_NO_PARSE)) {
         gst_structure_set (fields, "parsed", G_TYPE_BOOLEAN, TRUE, NULL);
+        if (format == V4L2_PIX_FMT_H264 || format == V4L2_PIX_FMT_H264_NO_SC) {
+          GValue interlace_modes = G_VALUE_INIT;
+          GValue mode = G_VALUE_INIT;
+
+          g_value_init (&interlace_modes, GST_TYPE_LIST);
+          g_value_init (&mode, G_TYPE_STRING);
+
+          g_value_set_string (&mode, "progressive");
+          gst_value_list_append_value (&interlace_modes, &mode);
+          g_value_set_string (&mode, "interleaved");
+          gst_value_list_append_value (&interlace_modes, &mode);
+          g_value_set_string (&mode, "mixed");
+          gst_value_list_append_value (&interlace_modes, &mode);
+
+          gst_structure_take_value (fields, "interlace-mode",
+              &interlace_modes);
+          g_value_unset (&mode);
+        }
         break;
       }
     }

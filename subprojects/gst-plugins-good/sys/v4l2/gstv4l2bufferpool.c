@@ -1138,6 +1138,7 @@ gst_v4l2_buffer_pool_flush_start (GstBufferPool * bpool)
   gst_poll_set_flushing (pool->obj->poll, TRUE);
 
   GST_OBJECT_LOCK (pool);
+  pool->flushing = TRUE;
   pool->empty = FALSE;
   g_cond_broadcast (&pool->empty_cond);
   GST_OBJECT_UNLOCK (pool);
@@ -1155,6 +1156,10 @@ gst_v4l2_buffer_pool_flush_stop (GstBufferPool * bpool)
 
   if (pool->other_pool && gst_buffer_pool_is_active (pool->other_pool))
     gst_buffer_pool_set_flushing (pool->other_pool, FALSE);
+
+  GST_OBJECT_LOCK (pool);
+  pool->flushing = FALSE;
+  GST_OBJECT_UNLOCK (pool);
 
   gst_poll_set_flushing (pool->obj->poll, FALSE);
 }
@@ -1659,6 +1664,11 @@ gst_v4l2_buffer_pool_complete_release_buffer (GstBufferPool * bpool,
         case GST_V4L2_IO_DMABUF_IMPORT:
         {
           GstV4l2MemoryGroup *group;
+          if (pool->flushing && !pool->streaming) {
+            pclass->release_buffer (bpool, buffer);
+            break;
+          }
+
           if (gst_v4l2_is_buffer_valid (buffer, &group, TRUE)) {
             GstFlowReturn ret = GST_FLOW_OK;
 
@@ -2427,7 +2437,9 @@ gst_v4l2_buffer_pool_flush (GstV4l2Object * v4l2object)
   pool = GST_V4L2_BUFFER_POOL (bpool);
 
   GST_OBJECT_LOCK (pool);
+  pool->flushing = TRUE;
   gst_v4l2_buffer_pool_streamoff (pool);
+  pool->flushing = FALSE;
   GST_OBJECT_UNLOCK (pool);
 
   if (!V4L2_TYPE_IS_OUTPUT (pool->obj->type)) {
